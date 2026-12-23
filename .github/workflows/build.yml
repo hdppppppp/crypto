@@ -155,6 +155,7 @@ jobs:
         run: |
           mkdir -p release
           cp artifacts/rust-transport-linux-x64-gnu/tide-transport-linux-x64-gnu.node release/
+          cp artifacts/rust-transport-linux-x64-gnu/libtide_transport.so release/host-linux-x64-libtide_transport.so
           cp artifacts/rust-transport-win32-x64-msvc/tide-transport-win32-x64-msvc.node release/
           cp artifacts/rust-transport-android/kotlin/NoiseNative.kt release/
           cp bindings/node/index.d.ts release/
