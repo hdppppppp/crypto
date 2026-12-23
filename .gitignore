@@ -1,0 +1,4 @@
+rust/target/
+rust/artifacts/
+.DS_Store
+*.log
