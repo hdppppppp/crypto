@@ -1,0 +1,131 @@
+name: Build crypto
+
+on:
+  workflow_call:
+  push:
+    branches: [main, feat/noise-transport]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crypto-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x64-gnu
+            node: libtide_transport_node.so
+            jni: libtide_transport.so
+          - os: windows-2022
+            platform: win32-x64-msvc
+            node: tide_transport_node.dll
+            jni: tide_transport.dll
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare pinned Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          shared-key: host-${{ matrix.platform }}-rust-1.89
+          cache-on-failure: false
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Verify Rust core and native bindings
+        run: |
+          cargo fmt --all --check
+          cargo test --workspace --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo build --release --workspace --locked
+          mkdir -p artifacts
+          cp target/release/${{ matrix.node }} artifacts/tide-transport-${{ matrix.platform }}.node
+          cp target/release/${{ matrix.jni }} artifacts/${{ matrix.jni }}
+          cp Cargo.lock artifacts/Cargo.lock
+          cp ../bindings/node/index.d.ts artifacts/index.d.ts
+          node scripts/host-smoke.mjs artifacts/tide-transport-${{ matrix.platform }}.node
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-transport-${{ matrix.platform }}
+          path: rust/artifacts/*
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - uses: actions/cache@v4
+        id: ndk
+        with:
+          path: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          key: ndk-linux-27.2.12479018-v1
+      - name: Install pinned NDK when missing
+        if: steps.ndk.outputs.cache-hit != 'true'
+        run: sdkmanager 'ndk;27.2.12479018'
+      - name: Prepare pinned Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          shared-key: android-ndk27.2-rust1.89
+          cache-on-failure: false
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: actions/cache@v4
+        id: cargo-ndk
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-linux-3.5.4-rust1.89-v1
+      - name: Install pinned cargo-ndk when missing
+        if: steps.cargo-ndk.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --version 3.5.4 --locked
+      - name: Build Android JNI with 16 KiB page alignment
+        env:
+          ANDROID_NDK_VERSION: 27.2.12479018
+          RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -p 26 -o artifacts/jniLibs build --release -p tide-transport-jni --locked
+          cp Cargo.lock artifacts/Cargo.lock
+          mkdir -p artifacts/kotlin
+          cp ../bindings/kotlin/NoiseNative.kt artifacts/kotlin/NoiseNative.kt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-transport-android
+          path: rust/artifacts/*
+          if-no-files-found: error
