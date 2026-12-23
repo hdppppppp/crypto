@@ -9,6 +9,7 @@ on:
   push:
     branches: [main, feat/noise-transport]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -70,6 +71,7 @@ jobs:
           cp Cargo.lock artifacts/Cargo.lock
           cp ../bindings/node/index.d.ts artifacts/index.d.ts
           node scripts/host-smoke.mjs artifacts/tide-transport-${{ matrix.platform }}.node
+          node scripts/notices.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -130,6 +132,7 @@ jobs:
           cp Cargo.lock artifacts/Cargo.lock
           mkdir -p artifacts/kotlin
           cp ../bindings/kotlin/NoiseNative.kt artifacts/kotlin/NoiseNative.kt
+          node scripts/notices.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: rust-transport-android
@@ -160,6 +163,7 @@ jobs:
           cp artifacts/rust-transport-android/kotlin/NoiseNative.kt release/
           cp bindings/node/index.d.ts release/
           cp rust/Cargo.lock release/
+          cp artifacts/rust-transport-linux-x64-gnu/THIRD_PARTY_NOTICES.txt release/
           for abi in arm64-v8a armeabi-v7a x86_64; do
             cp "artifacts/rust-transport-android/jniLibs/$abi/libtide_transport.so" "release/android-$abi-libtide_transport.so"
           done
