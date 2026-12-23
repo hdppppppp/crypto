@@ -14,3 +14,9 @@ GitHub Actions 构建 Linux x64 glibc、Windows x64 Node 模块与 Android 三 A
 
 消费方固定完整源码提交、成功的 workflow run 和产物 SHA-256；禁止使用 latest 或浮动分支。
 缓存缺失时重新下载依赖并编译，不能跳过测试或校验。
+
+初次验收：源码 `f540bd8b16fbf93fdc05075f4aa6fd28a70064a8` 的
+[构建 51352300385](https://github.com/hdppppppp/crypto/actions/runs/51352300385) 通过格式、Rust 核心测试、Clippy、
+Linux / Windows Node 原生互通、Android 三 ABI 与预发行交付。
+日志确认四类缓存命中；热缓存下 Linux release 编译 4.70 秒、Windows 9.37 秒、Android 每 ABI 约 4–8 秒，
+不含 runner、缓存恢复和上传时间。测试只使用合成负载与内存密钥，不代表真机业务验收。

@@ -1,11 +1,6 @@
 name: Build crypto
 
 on:
-  workflow_call:
-    inputs:
-      source_ref:
-        type: string
-        required: true
   push:
     branches: [main, feat/noise-transport]
   pull_request:
@@ -48,7 +43,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hdppppppp/crypto
-          ref: ${{ inputs.source_ref || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -90,7 +85,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hdppppppp/crypto
-          ref: ${{ inputs.source_ref || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
