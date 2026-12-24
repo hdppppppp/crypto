@@ -11,5 +11,6 @@ internal object NoiseNative {
     external fun clientFinish(handle: Int, reply: ByteArray)
     external fun seal(handle: Int, seq: Int, message: ByteArray): ByteArray
     external fun open(handle: Int, seq: Int, packet: ByteArray): ByteArray
+    external fun isDebuggerAttached(): Boolean
     external fun free(handle: Int)
 }

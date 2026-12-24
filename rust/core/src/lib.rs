@@ -93,11 +93,12 @@ pub fn public_key(private: &[u8]) -> Result<Vec<u8>> {
     if private.len() != 32 {
         return Err(CryptoError);
     }
+    let private = Zeroizing::new(private.to_vec());
     let resolver = snow::resolvers::DefaultResolver;
     let mut dh =
         snow::resolvers::CryptoResolver::resolve_dh(&resolver, &snow::params::DHChoice::Curve25519)
             .ok_or(CryptoError)?;
-    dh.set(private);
+    dh.set(&private);
     Ok(dh.pubkey().to_vec())
 }
 
@@ -139,8 +140,8 @@ pub fn client_finish(id: u32, reply: &[u8]) -> Result<()> {
     let State::Handshake(mut handshake) = entry.state else {
         return Err(CryptoError);
     };
-    let mut payload = [0u8; 256];
-    if handshake.read_message(reply, &mut payload)? != 0 || !handshake.is_handshake_finished() {
+    let mut payload = Zeroizing::new([0u8; 256]);
+    if handshake.read_message(reply, &mut payload[..])? != 0 || !handshake.is_handshake_finished() {
         return Err(CryptoError);
     }
     registry.entries.insert(
@@ -164,8 +165,8 @@ pub fn server_accept(private: &[u8], hello: &[u8]) -> Result<(u32, Vec<u8>)> {
         .prologue(PROLOGUE)?
         .local_private_key(&private)?
         .build_responder()?;
-    let mut payload = [0u8; 256];
-    if handshake.read_message(hello, &mut payload)? != 0 {
+    let mut payload = Zeroizing::new([0u8; 256]);
+    if handshake.read_message(hello, &mut payload[..])? != 0 {
         return Err(CryptoError);
     }
     let mut reply = vec![0u8; 256];
@@ -381,6 +382,17 @@ mod tests {
         assert!(open(server, 1, &wire).is_err());
         assert!(open(server, 0, &wire[..wire.len() - 1]).is_err());
         assert_eq!(open(server, 0, &wire).unwrap().len(), CHUNK + 1);
+        free(client);
+        free(server);
+    }
+
+    #[test]
+    fn encrypted_fragment_mutation_is_rejected_before_plaintext_returns() {
+        let (client, server) = pair();
+        let plain = vec![0x5a; CHUNK + 64];
+        let mut wire = seal(client, 11, &plain).unwrap();
+        *wire.last_mut().unwrap() ^= 1;
+        assert!(open(server, 11, &wire).is_err());
         free(client);
         free(server);
     }

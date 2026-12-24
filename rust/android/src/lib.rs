@@ -1,6 +1,7 @@
 use jni::objects::{JByteArray, JClass};
-use jni::sys::{jbyteArray, jint};
+use jni::sys::{jboolean, jbyteArray, jint, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use std::fs;
 use tide_transport_core as core;
 
 fn failure(env: &mut JNIEnv) {
@@ -94,6 +95,34 @@ pub extern "system" fn Java_com_tideengine_mobile_api_NoiseNative_open(
         .map_err(|_| core::CryptoError)
         .and_then(|p| core::open(id as u32, seq as u32, &p));
     bytes(&mut env, value)
+}
+#[no_mangle]
+pub extern "system" fn Java_com_tideengine_mobile_api_NoiseNative_isDebuggerAttached(
+    mut env: JNIEnv,
+    _: JClass,
+) -> jboolean {
+    // Android 的 Java 调试器和 Linux ptrace 追踪是两种入口；该信号只用于 App 发布版的附加防护，不能替代服务端鉴权。
+    let java_debugger = env
+        .call_static_method("android/os/Debug", "isDebuggerConnected", "()Z", &[])
+        .and_then(|value| value.z())
+        .unwrap_or(false);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    let native_debugger = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status.lines().find_map(|line| {
+                line.strip_prefix("TracerPid:")
+                    .and_then(|pid| pid.trim().parse::<u32>().ok())
+            })
+        })
+        .is_some_and(|pid| pid != 0);
+    if java_debugger || native_debugger {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 #[no_mangle]
 pub extern "system" fn Java_com_tideengine_mobile_api_NoiseNative_free(
