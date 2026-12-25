@@ -8,14 +8,39 @@ const privateKey = native.generatePrivateKey();
 const client = native.clientNew(native.publicKey(privateKey));
 let server;
 try {
-  const accepted = native.serverAccept(privateKey, native.clientHello(client));
+  const hello = native.clientHello(client);
+  assert.equal(hello.length, 48);
+  assert.throws(() => native.serverAccept(privateKey, hello.subarray(1)));
+  const accepted = native.serverAccept(privateKey, hello);
   server = accepted.handle;
+  assert.equal(accepted.reply.length, 48);
   native.clientFinish(client, accepted.reply);
+  for (const invalid of [0.5, -1, 2 ** 24, 2 ** 32, NaN, Infinity]) {
+    assert.throws(() => native.seal(client, invalid, Buffer.alloc(0)));
+  }
+  assert.throws(() => native.free(client + 0.25));
+  assert.throws(() => native.free(client + 2 ** 32));
   for (const seq of [2, 0, 1]) {
     const message = Buffer.alloc(seq === 1 ? 8 * 1024 * 1024 : 64, 37);
-    assert.deepEqual(native.open(server, seq, native.seal(client, seq, message)), message);
+    const packet = native.seal(client, seq, message);
+    assert.throws(() => native.seal(client, seq, message));
+    assert.throws(() => native.open(server, seq + 0.25, packet));
+    packet[packet.length - 1] ^= 1;
+    assert.throws(() => native.open(server, seq, packet));
+    packet[packet.length - 1] ^= 1;
+    assert.deepEqual(native.open(server, seq, packet), message);
+    assert.throws(() => native.open(server, seq, packet));
     assert.deepEqual(native.open(client, seq, native.seal(server, seq, Buffer.from('response'))), Buffer.from('response'));
   }
+  // 验证实际绑定的上限和末尾不满一片的报文，避免只覆盖较小的业务样例。
+  const limit = 32 * 1024 * 1024;
+  const maxSeq = 2 ** 24 - 1;
+  const large = Buffer.alloc(limit + 1, 23);
+  assert.throws(() => native.seal(client, maxSeq - 1, large));
+  const exact = large.subarray(0, limit);
+  const wire = native.seal(client, maxSeq, exact);
+  assert.throws(() => native.open(server, maxSeq, wire.subarray(0, wire.length - 1)));
+  assert.deepEqual(native.open(server, maxSeq, wire), exact);
   console.log('Rust Node transport interoperability verified');
 } finally {
   native.free(client);
