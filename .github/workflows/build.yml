@@ -57,9 +57,12 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - name: Verify Rust core and native bindings
         run: |
+          node --test scripts/release-metadata.spec.mjs
           cargo fmt --all --check
           cargo test --workspace --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
+          export CARGO_ENCODED_RUSTFLAGS
+          CARGO_ENCODED_RUSTFLAGS="$(node scripts/release-flags.mjs)"
           cargo build --release --workspace --locked
           mkdir -p artifacts
           cp target/release/${{ matrix.node }} artifacts/tide-transport-${{ matrix.platform }}.node
@@ -90,6 +93,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: android-actions/setup-android@v3
         with:
           packages: ''
@@ -120,10 +126,11 @@ jobs:
       - name: Build Android JNI with 16 KiB page alignment
         env:
           ANDROID_NDK_VERSION: 27.2.12479018
-          RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
         run: |
           rustup show active-toolchain
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          export CARGO_ENCODED_RUSTFLAGS
+          CARGO_ENCODED_RUSTFLAGS="$(node scripts/release-flags.mjs -Clink-arg=-Wl,-z,max-page-size=16384)"
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -p 26 -o artifacts/jniLibs build --release -p tide-transport-jni --locked
           cp Cargo.lock artifacts/Cargo.lock
           mkdir -p artifacts/kotlin
@@ -163,6 +170,13 @@ jobs:
           for abi in arm64-v8a armeabi-v7a x86_64; do
             cp "artifacts/rust-transport-android/jniLibs/$abi/libtide_transport.so" "release/android-$abi-libtide_transport.so"
           done
+      - name: Verify source paths and native exports before publishing
+        run: |
+          if ! command -v llvm-readobj-14 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends llvm-14
+          fi
+          node rust/scripts/verify-release.mjs
           node scripts/manifest.mjs
       - name: Publish immutable source-versioned pre-release
         env:

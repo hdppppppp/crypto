@@ -62,6 +62,10 @@ Android 使用 NDK 27.2.12479018，原生库按 16 KiB 页面要求对齐。Node
 
 `Build crypto` workflow 固定 Rust 1.89.0 和 `Cargo.lock`，在交付前运行格式检查、Rust 单元测试、Clippy、Linux / Windows 原生互通测试及三个 Android ABI 构建。
 
+正式构建在 LTO 和符号剥离之外，使用 rustc 的 v0 符号编码与源码路径映射。诊断中的内部模块路径改用固定短名，Cargo 依赖路径去掉构建机目录。调试构建和单元测试保留原始源码位置。编译器自带的标准库位置、依赖名称、第三方许可、协议常量及对外接口仍可见。该措施减少构建信息泄露，不增加密码算法强度。
+
+预发布前校验所有 6 个分发的原生库。JNI 动态导出与 Kotlin 声明逐项匹配，Node 只导出 `napi_register_module_v1`。检查构建路径、ELF 调试段和完整符号表，并校验三个 Android ABI 的每个加载段都满足 16 KiB 对齐要求。任一检查失败时不生成新版本的预发行附件。
+
 缓存分别覆盖 Cargo registry 和 Git 依赖、按平台隔离的 Rust 编译目录、Android NDK 27.2.12479018、cargo-ndk 3.5.4。工具链或版本变化会更新对应缓存键。PR 只读缓存，主线可以保存缓存。缓存不会跳过测试和构建，不缓存签名凭据、私钥或业务数据。
 
 每个源码提交都会发布以完整提交 SHA 命名的 GitHub 预发行版，例如 `crypto-a5ffd758fa178865c806e269067a63ee366c8fb1`。附件包含 Node / Android 原生库、绑定声明、Cargo.lock、第三方许可和 SHA-256 manifest。已存在的提交附件只接受 manifest 完全一致的重跑，不能覆盖为另一组构建结果。
@@ -76,13 +80,18 @@ Rust 编译统一在本仓库的 GitHub Actions 执行。下列检查由工作�
 cargo fmt --manifest-path rust/Cargo.toml --all --check
 cargo test --manifest-path rust/Cargo.toml --workspace --locked
 cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --locked -- -D warnings
-cargo build --manifest-path rust/Cargo.toml --release --workspace --locked
+cd rust
+node --test scripts/release-metadata.spec.mjs
+export CARGO_ENCODED_RUSTFLAGS
+CARGO_ENCODED_RUSTFLAGS="$(node scripts/release-flags.mjs)"
+cargo build --release --workspace --locked
+cd ..
 ```
 
 Node 原生互通测试可以直接加载构建出的 `.node` 文件：
 
 ```sh
-node rust/scripts/host-smoke.mjs rust/target/release/libtide_transport_node.so
+node rust/scripts/host-smoke.mjs rust/artifacts/tide-transport-linux-x64-gnu.node
 ```
 
 Android 目标由 CI 使用固定 NDK 和 `cargo-ndk` 构建。Android ABI 和 Kotlin 声明必须在实际 JNI 与 Node N-API 互通检查通过后交付。
