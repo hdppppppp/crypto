@@ -62,9 +62,9 @@ Android 使用 NDK 27.2.12479018，原生库按 16 KiB 页面要求对齐。Node
 
 `Build crypto` workflow 固定 Rust 1.89.0 和 `Cargo.lock`，在交付前运行格式检查、Rust 单元测试、Clippy、Linux / Windows 原生互通测试及三个 Android ABI 构建。
 
-正式构建在 LTO 和符号剥离之外，使用 rustc 的 v0 符号编码与源码路径映射。诊断中的内部模块路径改用固定短名，Cargo 依赖路径去掉构建机目录。调试构建和单元测试保留原始源码位置。编译器自带的标准库位置、依赖名称、第三方许可、协议常量及对外接口仍可见。该措施减少构建信息泄露，不增加密码算法强度。
+仅 Android JNI 发布构建在原有 LTO 和符号剥离之外使用 rustc 的 v0 符号编码与源码路径映射。核心库和 Android 绑定的诊断路径使用固定短名，Cargo 依赖路径去掉构建机目录。Linux 和 Windows 主机构建、服务端 Node 模块与单元测试均沿用原参数。v0 编码可逆，标准库路径、依赖名称、第三方许可、协议常量及对外接口仍可见。该措施减少构建信息泄露，不增加密码算法强度。
 
-预发布前校验所有 6 个分发的原生库。JNI 动态导出与 Kotlin 声明逐项匹配，Node 只导出 `napi_register_module_v1`。检查构建路径、ELF 调试段和完整符号表，并校验三个 Android ABI 的每个加载段都满足 16 KiB 对齐要求。任一检查失败时不生成新版本的预发行附件。
+Android 作业在上传前检查三份 JNI 库。校验 ELF 架构与 ABI 目录一致，动态导出与 Kotlin 声明逐项匹配，排除构建机路径、调试段和完整符号表，并确认每个加载段都满足 16 KiB 对齐要求。任一检查失败时不生成新版本的预发行附件。App 和服务端分别锁定产物，仅变更 Android 构建时可独立更新 App 的锁。
 
 缓存分别覆盖 Cargo registry 和 Git 依赖、按平台隔离的 Rust 编译目录、Android NDK 27.2.12479018、cargo-ndk 3.5.4。工具链或版本变化会更新对应缓存键。PR 只读缓存，主线可以保存缓存。缓存不会跳过测试和构建，不缓存签名凭据、私钥或业务数据。
 
@@ -80,12 +80,7 @@ Rust 编译统一在本仓库的 GitHub Actions 执行。下列检查由工作�
 cargo fmt --manifest-path rust/Cargo.toml --all --check
 cargo test --manifest-path rust/Cargo.toml --workspace --locked
 cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --locked -- -D warnings
-cd rust
-node --test scripts/release-metadata.spec.mjs
-export CARGO_ENCODED_RUSTFLAGS
-CARGO_ENCODED_RUSTFLAGS="$(node scripts/release-flags.mjs)"
-cargo build --release --workspace --locked
-cd ..
+cargo build --manifest-path rust/Cargo.toml --release --workspace --locked
 ```
 
 Node 原生互通测试可以直接加载构建出的 `.node` 文件：

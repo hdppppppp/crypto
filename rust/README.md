@@ -37,14 +37,11 @@ cd rust
 cargo fmt --all --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-node --test scripts/release-metadata.spec.mjs
-export CARGO_ENCODED_RUSTFLAGS
-CARGO_ENCODED_RUSTFLAGS="$(node scripts/release-flags.mjs)"
 cargo build --release --workspace --locked
 ```
 
-以上构建步骤仅在 GitHub Actions 执行。发布构建采用 rustc v0 符号编码，并将工作区内相对和绝对源码路径统一映射到固定代号。按提交和行号排查诊断时，`s0` 对应 `core/src`，`s1` 对应 `android/src`，`s2` 对应 `node/src`。依赖缓存统一映射为 `deps`。此映射可复现，不能用来保密密钥或隐藏业务明文。
+以上主机构建步骤仅在 GitHub Actions 执行。Linux 和 Windows 的 Node 与 JNI 主机产物沿用原编译参数。仅 Android 作业通过 `scripts/release-flags.mjs` 为 `cargo ndk` 传入 rustc v0 符号编码、路径映射与原有 16 KiB 链接参数。按源码提交和行号排查诊断时，`s0` 对应 `core/src`，`s1` 对应 `android/src`，`deps` 对应 Cargo registry 源码目录。v0 编码可逆，路径映射不能用来保密密钥或隐藏业务明文。
 
-发布作业在仓库根目录执行 `node rust/scripts/verify-release.mjs`，使用 Ubuntu 的 `readelf` 和 `llvm-readobj-14` 核对实际分发库的动态导出、构建路径及 ELF 信息。Android 的 16 KiB 链接参数与路径参数一同传入，单独验证 ELF 加载段，消费端继续核对 APK 对齐和文件摘要。检查失败不得更新消费端锁。
+Android 作业在 `rust/` 下运行 `node --test scripts/release-metadata.spec.mjs`。构建完成后、上传前运行 `node scripts/verify-release.mjs`，使用 ELF 文件头和 Ubuntu 的 `readelf` 核对三个 ABI 的架构、动态导出、调试段及加载段对齐，同时检查构建路径。App 继续校验 APK 对齐和文件摘要。检查失败不得更新 App 产物锁。
 
 Snow 使用 Apache-2.0 OR MIT；JNI / napi-rs 依赖许可随交付列出。第三方审计记录不覆盖本项目的分片、绑定、配置或业务集成。
