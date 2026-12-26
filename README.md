@@ -2,7 +2,7 @@
 
 [![Rust transport build](https://github.com/hdppppppp/crypto/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/hdppppppp/crypto/actions/workflows/build.yml)
 
-潮汐引擎的 Rust 传输加密核心。它为 Android App 和 NestJS 服务端提供同一套 Noise 会话实现，再通过 JNI 与 Node N-API 接入；Web 端继续使用标准 JWE。
+潮汐引擎的 Rust 传输加密核心。Android App 和 NestJS 服务端通过 JNI 与 Node N-API 使用同一套 Noise 会话实现。Web 用户端通过独立 WASM 校验 JWE 公开参数和密文格式，标准 JWE 加解密由 jose 与 Web Crypto 完成。
 
 这个仓库只负责协议密码状态、跨语言绑定和可重复的原生构建。登录身份、JWT、角色、CAP、业务契约、限流、请求防重放和数据库仍由消费方负责。完成 Noise 握手只代表连接到了持有对应静态私钥的服务端，不能代替用户认证。
 
@@ -40,6 +40,7 @@ HTTPS 负责页面、服务身份和首次公钥配置的可信传递。HTTP 上
 | --- | --- | --- |
 | Linux x64，glibc | Node N-API `.node` 与 JNI `.so` | NestJS 服务端和 Linux 互通测试 |
 | Windows x64，MSVC | Node N-API `.node` 与 JNI `.dll` | Windows NestJS 服务端 |
+| Web 用户端 | `tide-web-jwe.wasm` | JWE 公钥和紧凑格式校验 |
 | Android arm64-v8a | JNI `.so` | Android 64 位设备 |
 | Android armeabi-v7a | JNI `.so` | Android 32 位 ARM 设备 |
 | Android x86_64 | JNI `.so` | Android x86_64 模拟器 |
@@ -53,6 +54,8 @@ Android 使用 NDK 27.2.12479018，原生库按 16 KiB 页面要求对齐。Node
 | `rust/core/` | Snow 会话、报文分片、序号窗口和核心测试 |
 | `rust/node/` | NestJS 使用的 Node N-API 绑定 |
 | `rust/android/` | 固定 JNI 符号的 Android 绑定 |
+| `rust/web/` | 独立、无第三方依赖的 Web JWE 校验模块 |
+| `bindings/web/` | 浏览器 WASM ABI 声明 |
 | `bindings/kotlin/` | Kotlin JNI 声明，类名和方法名属于原生 ABI |
 | `bindings/node/` | Node N-API TypeScript 声明 |
 | `.github/workflows/build.yml` | Linux、Windows、Android 构建、测试、缓存和固定版本附件发布 |
@@ -62,7 +65,7 @@ Android 使用 NDK 27.2.12479018，原生库按 16 KiB 页面要求对齐。Node
 
 `Build crypto` workflow 固定 Rust 1.89.0 和 `Cargo.lock`，在交付前运行格式检查、Rust 单元测试、Clippy、Linux / Windows 原生互通测试及三个 Android ABI 构建。
 
-仅 Android JNI 发布构建在原有 LTO 和符号剥离之外使用 rustc 的 v0 符号编码与源码路径映射。核心库和 Android 绑定的诊断路径使用固定短名，Cargo 依赖路径去掉构建机目录。Linux 和 Windows 主机构建、服务端 Node 模块与单元测试均沿用原参数。v0 编码可逆，标准库路径、依赖名称、第三方许可、协议常量及对外接口仍可见。该措施减少构建信息泄露，不增加密码算法强度。
+Android JNI 和 Web WASM 各自的发布构建启用 LTO、符号剥离、rustc v0 符号编码和源码路径映射。Linux 和 Windows 主机构建、服务端 Node 模块与单元测试均沿用原参数。v0 编码可逆，标准库路径、依赖名称、第三方许可、协议常量及对外接口仍可见。该措施减少构建信息泄露，不增加密码算法强度。
 
 Android 作业在上传前检查三份 JNI 库。校验 ELF 架构与 ABI 目录一致，动态导出与 Kotlin 声明逐项匹配，排除构建机路径、调试段和完整符号表，并确认每个加载段都满足 16 KiB 对齐要求。任一检查失败时不生成新版本的预发行附件。App 和服务端分别锁定产物，仅变更 Android 构建时可独立更新 App 的锁。
 
@@ -90,6 +93,12 @@ node rust/scripts/host-smoke.mjs rust/artifacts/tide-transport-linux-x64-gnu.nod
 ```
 
 Android 目标由 CI 使用固定 NDK 和 `cargo-ndk` 构建。Android ABI 和 Kotlin 声明必须在实际 JNI 与 Node N-API 互通检查通过后交付。
+
+## Web JWE 校验
+
+独立的 `web` 作业使用固定 Rust 版本构建 `wasm32-unknown-unknown`，检查无外部导入、固定导出、调试信息和构建路径，并用 Node 加载实际发布文件验收。随预发行附件交付 `tide-web-jwe.wasm`、`tide-web-jwe.d.ts` 与 `web-Cargo.lock`。Web 独立锁定完整提交、成功运行编号、文件大小与 SHA-256，更新 Web 无需更换 App 或服务端的锁。
+
+模块仅接收公开的 RSA 模数、指纹和 JWE 密文。它核对公钥位数、指纹一致性、五段结构、无填充 base64url、包装密钥长度、IV、认证标签长度和 32 MiB 上限。浏览器仍须通过可信 HTTPS 获取配置并用标准密码库认证解密，格式校验不能代替身份认证。管理后台、游戏及第三方验证码不使用该模块。详见 [Web 接入约定](rust/README.md#web-jwe)。
 
 ## 消费方配置
 

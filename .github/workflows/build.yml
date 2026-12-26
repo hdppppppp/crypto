@@ -75,6 +75,44 @@ jobs:
           path: rust/artifacts/*
           if-no-files-found: error
 
+  web:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: rust/web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: hdppppppp/crypto
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test standalone Web JWE validation
+        run: |
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+          cargo generate-lockfile --offline
+          git diff --exit-code -- Cargo.lock
+          cargo fmt --all --check
+          cargo test --locked
+          cargo clippy --all-targets --locked -- -D warnings
+      - name: Build and verify browser WASM
+        run: |
+          cargo rustc --target wasm32-unknown-unknown --release --locked -- \
+            -Csymbol-mangling-version=v0 --remap-path-prefix="$PWD"=w --remap-path-prefix=src=s2
+          mkdir -p ../artifacts
+          cp target/wasm32-unknown-unknown/release/tide_web_jwe.wasm ../artifacts/tide-web-jwe.wasm
+          cp Cargo.lock ../artifacts/web-Cargo.lock
+          cp ../../bindings/web/tide-web-jwe.d.ts ../artifacts/
+          node --test ../scripts/web-smoke.spec.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-transport-web
+          path: rust/artifacts/*
+          if-no-files-found: error
+
   android:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -144,7 +182,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    needs: [host, android]
+    needs: [host, android, web]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -164,6 +202,7 @@ jobs:
           cp artifacts/rust-transport-linux-x64-gnu/libtide_transport.so release/host-linux-x64-libtide_transport.so
           cp artifacts/rust-transport-win32-x64-msvc/tide-transport-win32-x64-msvc.node release/
           cp artifacts/rust-transport-android/kotlin/NoiseNative.kt release/
+          cp artifacts/rust-transport-web/{tide-web-jwe.wasm,tide-web-jwe.d.ts,web-Cargo.lock} release/
           cp bindings/node/index.d.ts release/
           cp rust/Cargo.lock release/
           cp artifacts/rust-transport-linux-x64-gnu/THIRD_PARTY_NOTICES.txt release/

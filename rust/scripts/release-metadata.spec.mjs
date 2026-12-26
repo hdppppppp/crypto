@@ -7,12 +7,17 @@ import { fileURLToPath } from 'node:url';
 import { releaseFlags } from './release-flags.mjs';
 import { checkAndroidAlignment, checkAndroidTarget, checkExports, checkPaths, checkSections } from './verify-release.mjs';
 
-test('路径参数只作用于 Android 的 cargo ndk 命令', () => {
+test('Android 和 Web 独立设置发布参数，原生主机构建不注入路径规则', () => {
   const workflow = readFileSync(new URL('../../.github/workflows/build.yml', import.meta.url), 'utf8');
+  const web = workflow.match(/^  web:\r?\n[\s\S]*?(?=^  android:)/m)?.[0];
+  assert.ok(web, '缺少独立的 Web 构建作业');
+  assert.match(web, /cargo rustc --target wasm32-unknown-unknown --release --locked/);
+  assert.match(web, /--remap-path-prefix=src=s2/);
   const android = workflow.match(/^  android:\r?\n[\s\S]*?(?=^  publish:)/m)?.[0];
   assert.ok(android, '缺少独立的 Android 构建作业');
   assert.match(android, /CARGO_ENCODED_RUSTFLAGS="\$flags" cargo ndk .* build --release /);
   assert.doesNotMatch(workflow.replace(android, ''), /RUSTFLAGS|release-flags\.mjs|verify-release\.mjs/);
+  assert.doesNotMatch(workflow.replace(web, '').replace(android, ''), /remap-path-prefix|symbol-mangling-version/);
 });
 
 for (const [platform, root] of [[path.posix, '/build dir'], [path.win32, 'D:\\build dir']]) {
