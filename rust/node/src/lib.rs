@@ -6,6 +6,15 @@ fn map<T>(value: core::Result<T>) -> Result<T> {
     value.map_err(|_| Error::from_reason("加密会话不可用，请重新建立连接"))
 }
 
+// JS 数字直接交给 N-API 的 uint32 转换会截断小数和高位，句柄与序号必须逐值精确。
+fn number(value: f64) -> Result<u32> {
+    let integer = value as u32;
+    if f64::from(integer) != value {
+        return map(Err(core::CryptoError));
+    }
+    Ok(integer)
+}
+
 #[napi(object)]
 pub struct Accepted {
     pub handle: u32,
@@ -37,22 +46,23 @@ pub fn client_new(public: Buffer) -> Result<u32> {
     map(core::client_new(&public))
 }
 #[napi]
-pub fn client_hello(handle: u32) -> Result<Buffer> {
-    map(core::client_hello(handle)).map(Into::into)
+pub fn client_hello(handle: f64) -> Result<Buffer> {
+    map(core::client_hello(number(handle)?)).map(Into::into)
 }
 #[napi]
-pub fn client_finish(handle: u32, reply: Buffer) -> Result<()> {
-    map(core::client_finish(handle, &reply))
+pub fn client_finish(handle: f64, reply: Buffer) -> Result<()> {
+    map(core::client_finish(number(handle)?, &reply))
 }
 #[napi]
-pub fn seal(handle: u32, seq: u32, message: Buffer) -> Result<Buffer> {
-    map(core::seal(handle, seq, &message)).map(Into::into)
+pub fn seal(handle: f64, seq: f64, message: Buffer) -> Result<Buffer> {
+    map(core::seal(number(handle)?, number(seq)?, &message)).map(Into::into)
 }
 #[napi]
-pub fn open(handle: u32, seq: u32, packet: Buffer) -> Result<Buffer> {
-    map(core::open(handle, seq, &packet)).map(Into::into)
+pub fn open(handle: f64, seq: f64, packet: Buffer) -> Result<Buffer> {
+    map(core::open(number(handle)?, number(seq)?, &packet)).map(Into::into)
 }
 #[napi]
-pub fn free(handle: u32) {
-    core::free(handle);
+pub fn free(handle: f64) -> Result<()> {
+    core::free(number(handle)?);
+    Ok(())
 }

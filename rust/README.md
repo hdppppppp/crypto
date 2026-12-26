@@ -1,11 +1,12 @@
 # Tide Rust 传输核心
 
 本目录是 Rust 源码的唯一来源，由 GitHub Actions 编译；NestJS 与 Android 仅通过 Node N-API / JNI 接入。
-Web 继续使用标准 JWE。业务 Controller、JWT、角色、CAP 与统一 Service 不迁入 Rust。
+Web 继续使用标准 JWE，浏览器端引入独立 WASM 校验公开字段和紧凑序列化。业务 Controller、JWT、角色、CAP 与统一 Service 不迁入 Rust。
 
 - `core/`：Snow `Noise_NK_25519_ChaChaPoly_SHA256` 会话及有界报文分片。
 - `node/`：Node.js N-API 8 绑定，不绑定某个 Node ABI。
 - `android/`：JNI 绑定，固定类名 `com.tideengine.mobile.api.NoiseNative`。
+- `web/`：独立 workspace，固定自身 Cargo.lock，不链接 Noise、JNI 或 N-API。
 - `scripts/`：功能互通与交付检查，不包含生产密钥。
 
 固定 Rust 1.89.0；Cargo.lock 从云端生成后回写并审查，后续构建使用 `--locked`。
@@ -30,6 +31,14 @@ NK 使用服务端静态公钥认证服务端；公钥配置仍须通过可信 H
 不实现会话恢复或 0-RTT，不自动重试业务写操作；会话失效后下一次操作重新握手。
 客户端、JS/JVM 内存和已被控制的终端仍可接触原文，Rust 不能消除此边界。
 
+## Web JWE
+
+GitHub Actions 在 `rust/web/` 执行离线锁核对、格式检查、单元测试、Clippy 和带 `--locked` 的 WASM 发布构建。路径代号 `s2` 对应浏览器模块的 `src`，产物检查由 `rust/scripts/web-smoke.spec.mjs` 执行。
+
+浏览器先检查锁定文件的长度与 SHA-256，再实例化无外部导入的模块。按 [ABI 声明](../bindings/web/tide-web-jwe.d.ts) 获取 32 KiB 固定缓冲区，仅允许写入 ASCII 公开参数和 JWE 密文。把公钥模数、声明指纹、按 RFC 7638 计算的指纹用点分隔写入，`jwe_key` 返回 384 至 512 字节的 RSA 包装密钥长度。指纹计算由浏览器的标准库完成。
+
+请求用上述长度调用 `jwe_begin`，响应传 0。连续同步调用 `jwe_push`，末块传 1，失败或结束即释放状态，调用方清空缓冲区。不得跨异步等待共享一次校验。失败不得重发或明文降级。禁止传入业务原文、JWT、私钥或一次性响应密钥。
+
 ## 检查
 
 ```sh
@@ -39,5 +48,9 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --release --workspace --locked
 ```
+
+以上主机构建步骤仅在 GitHub Actions 执行。Linux 和 Windows 的 Node 与 JNI 主机产物沿用原编译参数。Android 作业通过 `scripts/release-flags.mjs` 为 `cargo ndk` 传入 rustc v0 符号编码、路径映射与原有 16 KiB 链接参数。按源码提交和行号排查诊断时，`s0` 对应 `core/src`，`s1` 对应 `android/src`，`deps` 对应 Cargo registry 源码目录。v0 编码可逆，路径映射不能用来保密密钥或隐藏业务明文。
+
+Android 作业在 `rust/` 下运行 `node --test scripts/release-metadata.spec.mjs`。构建完成后、上传前运行 `node scripts/verify-release.mjs`，使用 ELF 文件头和 Ubuntu 的 `readelf` 核对三个 ABI 的架构、动态导出、调试段及加载段对齐，同时检查构建路径。App 继续校验 APK 对齐和文件摘要。检查失败不得更新 App 产物锁。
 
 Snow 使用 Apache-2.0 OR MIT；JNI / napi-rs 依赖许可随交付列出。第三方审计记录不覆盖本项目的分片、绑定、配置或业务集成。

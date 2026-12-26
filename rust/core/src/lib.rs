@@ -10,10 +10,35 @@ pub const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 pub const MAX_SEQUENCE: u32 = 1 << 24;
 const PROLOGUE: &[u8] = b"tide-engine/app/noise/v1";
 const TTL: Duration = Duration::from_secs(30 * 60);
+const HANDSHAKE_TTL: Duration = Duration::from_secs(30);
 const MAX_HANDLES: usize = 2048;
 const WINDOW: usize = 1024;
 const HEADER: usize = 16;
-const CHUNK: usize = 65535 - 16 - HEADER;
+const TAG: usize = 16;
+const CHUNK: usize = u16::MAX as usize - TAG - HEADER;
+const NONCE_STRIDE: u64 = 1024;
+
+// Noise NK v1 两次握手都只发送临时公钥和空载荷的认证标签，不允许附带业务数据。
+pub const HELLO_LEN: usize = 32 + TAG;
+pub const MAX_PACKET: usize = packet_len(MAX_MESSAGE);
+
+const fn chunk_count(total: usize) -> usize {
+    if total == 0 {
+        1
+    } else {
+        total.div_ceil(CHUNK)
+    }
+}
+
+// 仅在 total 已受 MAX_MESSAGE 限制后调用。分片数不得跨进下一条消息的 nonce 区间。
+const fn packet_len(total: usize) -> usize {
+    HEADER + total + chunk_count(total) * (2 + HEADER + TAG)
+}
+const _: () = assert!(chunk_count(MAX_MESSAGE) <= NONCE_STRIDE as usize);
+
+fn nonce(seq: u32, index: u16) -> u64 {
+    u64::from(seq) * NONCE_STRIDE + u64::from(index)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct CryptoError;
@@ -52,21 +77,20 @@ fn registry() -> &'static Mutex<Registry> {
 
 fn insert(state: State) -> Result<u32> {
     let mut registry = registry().lock().map_err(|_| CryptoError)?;
-    registry
-        .entries
-        .retain(|_, entry| entry.expires > Instant::now());
+    let now = Instant::now();
+    registry.entries.retain(|_, entry| entry.expires > now);
     if registry.entries.len() >= MAX_HANDLES {
         return Err(CryptoError);
     }
     let id = registry.next;
     registry.next = id.checked_add(1).ok_or(CryptoError)?;
-    registry.entries.insert(
-        id,
-        Entry {
-            expires: Instant::now() + TTL,
-            state,
-        },
-    );
+    // 未完成握手只短暂占用句柄，不能长期持有临时密钥。
+    let expires = now
+        + match &state {
+            State::Handshake(_) => HANDSHAKE_TTL,
+            State::Transport(_) => TTL,
+        };
+    registry.entries.insert(id, Entry { expires, state });
     Ok(id)
 }
 
@@ -88,16 +112,23 @@ pub fn free(id: u32) {
     }
 }
 
-pub fn public_key(private: &[u8]) -> Result<Vec<u8>> {
-    // 公钥推导交给 Snow 的密码提供器，不在绑定层重复实现曲线运算。
-    if private.len() != 32 {
+fn validate_key(key: &[u8]) -> Result<()> {
+    // 拒绝未填充或以重复字节占位的配置，密钥仍须由系统随机源生成。
+    if key.len() != 32 || key.iter().all(|byte| *byte == key[0]) {
         return Err(CryptoError);
     }
+    Ok(())
+}
+
+pub fn public_key(private: &[u8]) -> Result<Vec<u8>> {
+    // 公钥推导交给 Snow 的密码提供器，不在绑定层重复实现曲线运算。
+    validate_key(private)?;
+    let private = Zeroizing::new(private.to_vec());
     let resolver = snow::resolvers::DefaultResolver;
     let mut dh =
         snow::resolvers::CryptoResolver::resolve_dh(&resolver, &snow::params::DHChoice::Curve25519)
             .ok_or(CryptoError)?;
-    dh.set(private);
+    dh.set(&private);
     Ok(dh.pubkey().to_vec())
 }
 
@@ -107,9 +138,7 @@ pub fn generate_private_key() -> Result<Vec<u8>> {
 }
 
 pub fn client_new(public: &[u8]) -> Result<u32> {
-    if public.len() != 32 {
-        return Err(CryptoError);
-    }
+    validate_key(public)?;
     let handshake = snow::Builder::new(SUITE.parse().map_err(|_| CryptoError)?)
         .prologue(PROLOGUE)?
         .remote_public_key(public)?
@@ -120,9 +149,10 @@ pub fn client_new(public: &[u8]) -> Result<u32> {
 pub fn client_hello(id: u32) -> Result<Vec<u8>> {
     with_entry(id, |entry| match &mut entry.state {
         State::Handshake(handshake) => {
-            let mut message = vec![0u8; 256];
-            let len = handshake.write_message(&[], &mut message)?;
-            message.truncate(len);
+            let mut message = vec![0u8; HELLO_LEN];
+            if handshake.write_message(&[], &mut message)? != HELLO_LEN {
+                return Err(CryptoError);
+            }
             Ok(message)
         }
         _ => Err(CryptoError),
@@ -133,20 +163,20 @@ pub fn client_finish(id: u32, reply: &[u8]) -> Result<()> {
     // 失败后移除握手，调用者只能重新建立会话，不能继续使用部分完成的状态。
     let mut registry = registry().lock().map_err(|_| CryptoError)?;
     let entry = registry.entries.remove(&id).ok_or(CryptoError)?;
-    if entry.expires <= Instant::now() || reply.len() > 256 {
+    if entry.expires <= Instant::now() || reply.len() != HELLO_LEN {
         return Err(CryptoError);
     }
     let State::Handshake(mut handshake) = entry.state else {
         return Err(CryptoError);
     };
-    let mut payload = [0u8; 256];
-    if handshake.read_message(reply, &mut payload)? != 0 || !handshake.is_handshake_finished() {
+    let mut payload = Zeroizing::new([0u8; HELLO_LEN]);
+    if handshake.read_message(reply, &mut payload[..])? != 0 || !handshake.is_handshake_finished() {
         return Err(CryptoError);
     }
     registry.entries.insert(
         id,
         Entry {
-            expires: entry.expires,
+            expires: Instant::now() + TTL,
             state: State::Transport(Box::new(Transport::new(
                 handshake.into_stateless_transport_mode()?,
             ))),
@@ -156,7 +186,8 @@ pub fn client_finish(id: u32, reply: &[u8]) -> Result<()> {
 }
 
 pub fn server_accept(private: &[u8], hello: &[u8]) -> Result<(u32, Vec<u8>)> {
-    if private.len() != 32 || hello.len() > 256 {
+    validate_key(private)?;
+    if hello.len() != HELLO_LEN {
         return Err(CryptoError);
     }
     let private = Zeroizing::new(private.to_vec());
@@ -164,14 +195,13 @@ pub fn server_accept(private: &[u8], hello: &[u8]) -> Result<(u32, Vec<u8>)> {
         .prologue(PROLOGUE)?
         .local_private_key(&private)?
         .build_responder()?;
-    let mut payload = [0u8; 256];
-    if handshake.read_message(hello, &mut payload)? != 0 {
+    let mut payload = Zeroizing::new([0u8; HELLO_LEN]);
+    if handshake.read_message(hello, &mut payload[..])? != 0 {
         return Err(CryptoError);
     }
-    let mut reply = vec![0u8; 256];
+    let mut reply = vec![0u8; HELLO_LEN];
     let len = handshake.write_message(&[], &mut reply)?;
-    reply.truncate(len);
-    if !handshake.is_handshake_finished() {
+    if len != HELLO_LEN || !handshake.is_handshake_finished() {
         return Err(CryptoError);
     }
     let id = insert(State::Transport(Box::new(Transport::new(
@@ -264,19 +294,22 @@ pub fn seal(id: u32, seq: u32, message: &[u8]) -> Result<Vec<u8>> {
         };
         // 在调用密码库前烧掉发送编号；即使中途失败也不能复用同一方向的 nonce。
         transport.sent.mark(seq)?;
-        let count = message.len().max(1).div_ceil(CHUNK) as u16;
-        let mut packet = header(seq, 0, count, message.len()).to_vec();
+        let count = chunk_count(message.len()) as u16;
+        let mut packet = Vec::with_capacity(packet_len(message.len()));
+        packet.extend_from_slice(&header(seq, 0, count, message.len()));
         for index in 0..count {
             let start = index as usize * CHUNK;
             let end = (start + CHUNK).min(message.len());
-            let mut plain = Zeroizing::new(header(seq, index, count, message.len()).to_vec());
+            let mut plain = Zeroizing::new(Vec::with_capacity(HEADER + end - start));
+            plain.extend_from_slice(&header(seq, index, count, message.len()));
             plain.extend_from_slice(&message[start..end]);
-            let mut encrypted = vec![0u8; plain.len() + 16];
-            let len = transport.state.write_message(
-                u64::from(seq) * 1024 + u64::from(index),
-                &plain,
-                &mut encrypted,
-            )?;
+            let mut encrypted = vec![0u8; plain.len() + TAG];
+            let len = transport
+                .state
+                .write_message(nonce(seq, index), &plain, &mut encrypted)?;
+            if len != encrypted.len() {
+                return Err(CryptoError);
+            }
             packet.extend_from_slice(&(len as u16).to_be_bytes());
             packet.extend_from_slice(&encrypted[..len]);
         }
@@ -285,13 +318,15 @@ pub fn seal(id: u32, seq: u32, message: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub fn open(id: u32, seq: u32, packet: &[u8]) -> Result<Vec<u8>> {
-    if packet.len() < HEADER || packet.len() > MAX_MESSAGE + 32768 {
+    if !(HEADER..=MAX_PACKET).contains(&packet.len()) {
         return Err(CryptoError);
     }
     let count = u16::from_be_bytes([packet[10], packet[11]]);
     let total = u32::from_be_bytes(packet[12..16].try_into().map_err(|_| CryptoError)?) as usize;
+    // 外层长度未经认证，必须先核对实际字节数再为明文分配空间。
     if total > MAX_MESSAGE
-        || count as usize != total.max(1).div_ceil(CHUNK)
+        || packet.len() != packet_len(total)
+        || count as usize != chunk_count(total)
         || packet[..HEADER] != header(seq, 0, count, total)
     {
         return Err(CryptoError);
@@ -310,15 +345,13 @@ pub fn open(id: u32, seq: u32, packet: &[u8]) -> Result<Vec<u8>> {
             let encrypted = packet.get(offset..offset + len).ok_or(CryptoError)?;
             offset += len;
             let expected = CHUNK.min(total.saturating_sub(index as usize * CHUNK));
-            if len != HEADER + expected + 16 {
+            if len != HEADER + expected + TAG {
                 return Err(CryptoError);
             }
             let mut plain = Zeroizing::new(vec![0u8; len]);
-            let size = transport.state.read_message(
-                u64::from(seq) * 1024 + u64::from(index),
-                encrypted,
-                &mut plain,
-            )?;
+            let size = transport
+                .state
+                .read_message(nonce(seq, index), encrypted, &mut plain)?;
             if size != HEADER + expected || plain[..HEADER] != header(seq, index, count, total) {
                 return Err(CryptoError);
             }
@@ -383,5 +416,113 @@ mod tests {
         assert_eq!(open(server, 0, &wire).unwrap().len(), CHUNK + 1);
         free(client);
         free(server);
+    }
+
+    #[test]
+    fn encrypted_fragment_mutation_is_rejected_before_plaintext_returns() {
+        let (client, server) = pair();
+        let plain = vec![0x5a; CHUNK + 64];
+        let mut wire = seal(client, 11, &plain).unwrap();
+        *wire.last_mut().unwrap() ^= 1;
+        assert!(open(server, 11, &wire).is_err());
+        // 只有认证完整报文后才能推进接收窗口。
+        *wire.last_mut().unwrap() ^= 1;
+        assert_eq!(open(server, 11, &wire).unwrap(), plain);
+        assert!(open(server, 11, &wire).is_err());
+        free(client);
+        free(server);
+    }
+
+    #[test]
+    fn rejects_uninitialized_keys_and_bad_handshakes() {
+        for key in [&[0; 32][..], &[1; 32], &[42; 31], &[88; 33]] {
+            assert!(public_key(key).is_err());
+            assert!(client_new(key).is_err());
+            assert!(server_accept(key, &[0; HELLO_LEN]).is_err());
+        }
+        let private = Zeroizing::new(generate_private_key().unwrap());
+        let other = Zeroizing::new(generate_private_key().unwrap());
+        let client = client_new(&public_key(&private).unwrap()).unwrap();
+        let mut hello = client_hello(client).unwrap();
+        assert_eq!(hello.len(), HELLO_LEN);
+        assert!(server_accept(&other, &hello).is_err());
+        assert!(server_accept(&private, &hello[..HELLO_LEN - 1]).is_err());
+        let (server, mut reply) = server_accept(&private, &hello).unwrap();
+        hello.push(0);
+        assert!(server_accept(&private, &hello).is_err());
+        assert_eq!(reply.len(), HELLO_LEN);
+        reply[HELLO_LEN - 1] ^= 1;
+        assert!(client_finish(client, &reply).is_err());
+        reply[HELLO_LEN - 1] ^= 1;
+        assert!(client_finish(client, &reply).is_err());
+        assert!(seal(client, 0, b"request").is_err());
+        free(server);
+    }
+
+    #[test]
+    fn expires_pending_handshakes_and_established_sessions() {
+        let private = Zeroizing::new(generate_private_key().unwrap());
+        let pending = client_new(&public_key(&private).unwrap()).unwrap();
+        with_entry(pending, |entry| {
+            assert!(entry.expires <= Instant::now() + HANDSHAKE_TTL);
+            entry.expires = Instant::now();
+            Ok(())
+        })
+        .unwrap();
+        assert!(client_hello(pending).is_err());
+        let (client, server) = pair();
+        let packet = seal(client, 0, b"payload").unwrap();
+        for id in [client, server] {
+            with_entry(id, |entry| {
+                assert!(entry.expires > Instant::now() + HANDSHAKE_TTL);
+                entry.expires = Instant::now();
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert!(open(server, 0, &packet).is_err());
+        assert!(seal(client, 1, b"expired").is_err());
+    }
+
+    #[test]
+    fn rejects_noncanonical_lengths_and_cross_session_frames() {
+        let (client, server) = pair();
+        let (other_client, other_server) = pair();
+        let mut packet = seal(client, 0, b"test").unwrap();
+        assert_eq!(packet.len(), packet_len(4));
+        assert!(open(other_server, 0, &packet).is_err());
+        assert!(open(client, 0, &packet).is_err());
+        packet.push(0);
+        assert!(open(server, 0, &packet).is_err());
+        packet.pop();
+        packet[HEADER + 1] ^= 1;
+        assert!(open(server, 0, &packet).is_err());
+        packet[HEADER + 1] ^= 1;
+        assert_eq!(open(server, 0, &packet).unwrap(), b"test");
+        let max_count = chunk_count(MAX_MESSAGE) as u16;
+        let short = header(1, 0, max_count, MAX_MESSAGE);
+        assert!(open(server, 1, &short).is_err());
+        assert!(nonce(0, max_count - 1) < nonce(1, 0));
+        free(other_client);
+        free(other_server);
+        free(client);
+        free(server);
+    }
+
+    #[test]
+    fn window_rejects_reuse_across_word_and_window_boundaries() {
+        let mut window = Window::default();
+        for seq in [0, 63, 64, 1023, 65] {
+            window.mark(seq).unwrap();
+        }
+        for seen in [0, 63, 64, 65, 1023] {
+            assert!(window.mark(seen).is_err());
+        }
+        window.mark(1024).unwrap();
+        assert!(window.mark(0).is_err());
+        window.mark(1).unwrap();
+        window.mark(MAX_SEQUENCE - 1).unwrap();
+        assert!(window.mark(1025).is_err());
+        assert!(window.mark(MAX_SEQUENCE).is_err());
     }
 }

@@ -1,4 +1,5 @@
 rust/target/
+rust/web/target/
 rust/artifacts/
 .DS_Store
 *.log
