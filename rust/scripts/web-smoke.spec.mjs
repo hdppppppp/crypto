@@ -68,6 +68,15 @@ test('区分请求和 dir 响应，拒绝段数、包装密钥、IV、标签和�
   assert.equal(check(response.slice(0, 4)), 0);
 });
 
+test('请求与响应的保护头均以 512 个编码字符为界，与共享契约和 Android 一致', () => {
+  for (const chars of [508, 512, 514, 516, 1024]) {
+    const expected = Number(chars <= 512);
+    const header = 'A'.repeat(chars);
+    assert.equal(check([header, ...response.slice(1)]), expected);
+    assert.equal(check([header, n(384), ...response.slice(2)], 384), expected);
+  }
+});
+
 test('跨缓冲区报文的状态只在同步调用内有效，失败及完成后立即释放', () => {
   const input = [...response];
   input[3] = n(102400);

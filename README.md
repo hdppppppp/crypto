@@ -100,7 +100,7 @@ Android 目标由 CI 使用固定 NDK 和 `cargo-ndk` 构建。Android ABI 和 K
 
 独立的 `web` 作业使用固定 Rust 版本构建 `wasm32-unknown-unknown`，检查无外部导入、固定导出、调试信息和构建路径，并用 Node 加载实际发布文件验收。随预发行附件交付 `tide-web-jwe.wasm`、`tide-web-jwe.d.ts` 与 `web-Cargo.lock`。Web 独立锁定完整提交、成功运行编号、文件大小与 SHA-256，更新 Web 无需更换 App 或服务端的锁。
 
-模块仅接收公开的 RSA 模数、指纹和 JWE 密文。它核对公钥位数、指纹一致性、五段结构、无填充 base64url、包装密钥长度、IV、认证标签长度和 32 MiB 上限。浏览器仍须通过可信 HTTPS 获取配置并用标准密码库认证解密，格式校验不能代替身份认证。管理后台、游戏及第三方验证码不使用该模块。详见 [Web 接入约定](rust/README.md#web-jwe)。
+模块仅接收公开的 RSA 模数、指纹和 JWE 密文。它核对公钥位数、指纹一致性、五段结构、无填充 base64url、包装密钥长度、IV、认证标签长度和 32 MiB 上限。保护头最多 512 个编码字符，与共享契约和 Android 一致。浏览器仍须通过可信 HTTPS 获取配置并用标准密码库认证解密，格式校验不能代替身份认证。管理后台、游戏及第三方验证码不使用该模块。详见 [Web 接入约定](rust/README.md#web-jwe)。
 
 ## 消费方配置
 
