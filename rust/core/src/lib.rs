@@ -403,6 +403,38 @@ mod tests {
     }
 
     #[test]
+    fn default_provider_interoperates_with_accelerated_server() {
+        // 独立构建旧版客户端，避免两端同时切换提供器掩盖握手或分片兼容性差异。
+        let private = Zeroizing::new(generate_private_key().unwrap());
+        let public = public_key(&private).unwrap();
+        let mut client = snow::Builder::with_resolver(
+            SUITE.parse().unwrap(),
+            Box::new(snow::resolvers::DefaultResolver),
+        )
+        .prologue(PROLOGUE)
+        .unwrap()
+        .remote_public_key(&public)
+        .unwrap()
+        .build_initiator()
+        .unwrap();
+        let mut hello = [0u8; HELLO_LEN];
+        assert_eq!(client.write_message(&[], &mut hello).unwrap(), HELLO_LEN);
+        let (server, reply) = server_accept(&private, &hello).unwrap();
+        assert_eq!(client.read_message(&reply, &mut hello).unwrap(), 0);
+        let state = State::established(client).unwrap();
+        let client = insert(state).unwrap();
+        for (seq, size) in [(0, 0), (2, CHUNK + 1), (1, CHUNK), (700, 256 * 1024)] {
+            let message = vec![7; size];
+            let request = seal(client, seq, &message).unwrap();
+            assert_eq!(open(server, seq, &request).unwrap(), message);
+            let response = seal(server, seq, &message).unwrap();
+            assert_eq!(open(client, seq, &response).unwrap(), message);
+        }
+        free(client);
+        free(server);
+    }
+
+    #[test]
     fn roundtrip_parallel_order_and_large_message() {
         let (client, server) = pair();
         for size in [0, 1, CHUNK, CHUNK + 1, 8 * 1024 * 1024] {
