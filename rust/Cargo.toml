@@ -9,7 +9,7 @@ rust-version = "1.89"
 license = "UNLICENSED"
 
 [workspace.dependencies]
-snow = "=0.10.3"
+snow = { version = "=0.10.3", features = ["ring-accelerated"] }
 zeroize = "=1.8.2"
 tide-transport-core = { path = "core" }
 

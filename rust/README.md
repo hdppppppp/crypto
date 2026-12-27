@@ -16,6 +16,9 @@ Android 交付 arm64-v8a、armeabi-v7a、x86_64，链接按 16 KiB 页面要求�
 
 ## 会话边界
 
+Snow 0.10.3 使用官方 `ring-accelerated` 特性，ChaCha20-Poly1305 与 SHA-256 交给 ring，X25519 保留 Snow 默认实现。
+这项构建选择不改变 Noise 套件、握手或分片。单元测试让默认提供器与加速提供器直接互通，消费方仍按构建逐项核对原生附件和第三方许可。
+
 NK 使用服务端静态公钥认证服务端；公钥配置仍须通过可信 HTTPS 获取。
 不使用客户端内置共享 PSK 代替服务端身份，不将完成握手等同于 JWT 用户登录。
 协议 prologue 固定为 `tide-engine/app/noise/v1`，禁止跨用途复用会话。
