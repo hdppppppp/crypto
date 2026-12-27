@@ -11,5 +11,9 @@ export interface NoiseNative {
   clientFinish(handle: number, reply: Buffer): void;
   seal(handle: number, seq: number, message: Buffer): Buffer;
   open(handle: number, seq: number, packet: Buffer): Buffer;
+  /** 大包在 libuv 工作线程处理。返回时已复制输入，调用方可立即擦除原缓冲。 */
+  sealAsync(handle: number, seq: number, message: Buffer): Promise<Buffer>;
+  /** 与同步接口共享窗口。调用方须在解析结束后擦除返回的明文。 */
+  openAsync(handle: number, seq: number, packet: Buffer): Promise<Buffer>;
   free(handle: number): void;
 }

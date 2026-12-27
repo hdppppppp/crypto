@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 tide-transport-core.workspace = true
+zeroize.workspace = true
 napi = { version = "=2.16.17", default-features = false, features = ["napi8"] }
 napi-derive = "=2.16.13"
 

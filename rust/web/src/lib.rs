@@ -5,7 +5,8 @@ use std::cell::RefCell;
 
 const BUFFER_SIZE: usize = 32 * 1024;
 const MAX_WIRE: usize = 32 * 1024 * 1024;
-const MAX_HEADER: usize = 1024;
+// 与共享契约和 Android 的 JWE Compact 校验一致，按第一段编码后的字符数计。
+const MAX_HEADER: usize = 512;
 
 fn sextet(byte: u8) -> Option<u8> {
     match byte {
@@ -206,6 +207,16 @@ mod tests {
             assert!(frame.push(&text[..pos], false));
             assert!(frame.push(&text[pos..], true));
         }
+    }
+
+    #[test]
+    fn protected_header_limit_survives_chunk_boundaries() {
+        let mut frame = Frame::default();
+        assert!(frame.push(&[b'A'; 512], false));
+        assert!(frame.push(b"..AAAAAAAAAAAAAAAA.AA.AAAAAAAAAAAAAAAAAAAAAA", true));
+        let mut frame = Frame::default();
+        assert!(frame.push(&[b'A'; 512], false));
+        assert!(!frame.push(b"AA", false));
     }
 
     #[test]

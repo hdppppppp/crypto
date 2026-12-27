@@ -961,6 +961,7 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "tide-transport-core",
+ "zeroize",
 ]
 
 [[package]]
