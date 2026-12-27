@@ -49,6 +49,8 @@ HTTPS 负责页面、服务身份和首次公钥配置的可信传递。HTTP 上
 
 Android 使用 NDK 27.2.12479018，原生库按 16 KiB 页面要求对齐。Node 使用 N-API 8，降低原生模块与 Node 版本之间的耦合。
 
+Node 可以为大报文选择 `sealAsync`、`openAsync`，在 libuv 工作线程执行加解密。小报文仍可使用原同步入口。两组方法共用会话和序号窗口，调用约束见 [Node 声明](bindings/node/index.d.ts)。
+
 ## 目录
 
 | 路径 | 内容 |
