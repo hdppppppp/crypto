@@ -13,6 +13,7 @@ const TTL: Duration = Duration::from_secs(30 * 60);
 const HANDSHAKE_TTL: Duration = Duration::from_secs(30);
 const MAX_HANDLES: usize = 2048;
 const WINDOW: usize = 1024;
+const WORD_BITS: usize = u64::BITS as usize;
 const HEADER: usize = 16;
 const TAG: usize = 16;
 const CHUNK: usize = u16::MAX as usize - TAG - HEADER;
@@ -223,7 +224,7 @@ pub fn server_accept(private: &[u8], hello: &[u8]) -> Result<(u32, Vec<u8>)> {
 #[derive(Default)]
 struct Window {
     high: Option<u32>,
-    bits: [u64; 16],
+    bits: [u64; WINDOW / WORD_BITS],
 }
 
 impl Window {
@@ -234,7 +235,7 @@ impl Window {
         if let Some(high) = self.high {
             if seq <= high {
                 let age = (high - seq) as usize;
-                if age >= WINDOW || self.bits[age / 64] & (1 << (age % 64)) != 0 {
+                if age >= WINDOW || self.bits[age / WORD_BITS] & (1 << (age % WORD_BITS)) != 0 {
                     return Err(CryptoError);
                 }
             }
@@ -242,28 +243,41 @@ impl Window {
         Ok(())
     }
 
+    // 位下标是距最高编号的距离。按整字移动后由低到高传递进位，避免每个小包都扫描 1024 位。
+    fn advance(&mut self, shift: usize) {
+        if shift >= WINDOW {
+            self.bits.fill(0);
+            return;
+        }
+        let words = shift / WORD_BITS;
+        if words != 0 {
+            let keep = self.bits.len() - words;
+            self.bits.copy_within(..keep, words);
+            self.bits[..words].fill(0);
+        }
+        let bits = shift % WORD_BITS;
+        if bits != 0 {
+            let mut carry = 0;
+            for word in &mut self.bits[words..] {
+                let previous = *word;
+                *word = (previous << bits) | carry;
+                carry = previous >> (WORD_BITS - bits);
+            }
+        }
+    }
+
     fn mark(&mut self, seq: u32) -> Result<()> {
         self.check(seq)?;
         if let Some(high) = self.high {
             if seq > high {
-                let shift = (seq - high) as usize;
-                let old = self.bits;
-                self.bits = [0; 16];
-                if shift < WINDOW {
-                    for age in 0..(WINDOW - shift) {
-                        if old[age / 64] & (1 << (age % 64)) != 0 {
-                            let next = age + shift;
-                            self.bits[next / 64] |= 1 << (next % 64);
-                        }
-                    }
-                }
+                self.advance((seq - high) as usize);
                 self.high = Some(seq);
             }
         } else {
             self.high = Some(seq);
         }
         let age = (self.high.ok_or(CryptoError)? - seq) as usize;
-        self.bits[age / 64] |= 1 << (age % 64);
+        self.bits[age / WORD_BITS] |= 1 << (age % WORD_BITS);
         Ok(())
     }
 }
@@ -572,6 +586,30 @@ mod tests {
         assert_eq!(race(&|| open(server, 0, &packet)), payload);
         free(client);
         free(server);
+    }
+
+    #[test]
+    fn every_window_shift_matches_sequence_membership() {
+        // 直接按编号集合推导预期值，覆盖每种跨字进位、整窗淘汰和窗口左侧的第一个过期编号。
+        let high = WINDOW as u32;
+        let seen = |seq: u32| seq == high || seq % 7 == 2 || seq % 13 == 5;
+        for shift in 1..=high + 1 {
+            let mut window = Window::default();
+            for seq in (1..=high).rev().filter(|&seq| seen(seq)) {
+                window.mark(seq).unwrap();
+            }
+            let next = high + shift;
+            window.mark(next).unwrap();
+            for seq in shift..=next + 1 {
+                let expired = seq <= shift;
+                let duplicate = seq == next || (seq <= high && seen(seq));
+                assert_eq!(
+                    window.check(seq).is_ok(),
+                    !expired && !duplicate,
+                    "shift={shift}, seq={seq}"
+                );
+            }
+        }
     }
 
     #[test]
