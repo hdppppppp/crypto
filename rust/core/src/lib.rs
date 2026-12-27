@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use snow::{HandshakeState, StatelessTransportState};
@@ -54,7 +54,7 @@ impl From<snow::Error> for CryptoError {
 // 不实现 Debug 或密钥导出，句柄释放和到期后必须销毁对象，禁止日志记录明文或密钥。
 enum State {
     Handshake(Box<HandshakeState>),
-    Transport(Box<Transport>),
+    Transport(Arc<Mutex<Transport>>),
 }
 struct Entry {
     expires: Instant,
@@ -106,6 +106,20 @@ fn with_entry<T>(id: u32, f: impl FnOnce(&mut Entry) -> Result<T>) -> Result<T> 
     f(registry.entries.get_mut(&id).ok_or(CryptoError)?)
 }
 
+fn with_transport<T>(id: u32, f: impl FnOnce(&mut Transport) -> Result<T>) -> Result<T> {
+    // 不能持有注册表锁等待会话锁。不同句柄可以并行，同一会话的窗口和报文仍整体串行。
+    let session = with_entry(id, |entry| match &entry.state {
+        State::Transport(session) => Ok(Arc::clone(session)),
+        State::Handshake(_) => Err(CryptoError),
+    })?;
+    let mut transport = session.lock().map_err(|_| CryptoError)?;
+
+    // 等锁期间可能已过期或释放。编号永不复用，复查成功才算进入在途操作。
+    with_entry(id, |_| Ok(()))?;
+    f(&mut transport)
+}
+
+/** 从注册表撤下句柄，禁止新操作。已进入处理的报文在返回时释放最后一份引用。 */
 pub fn free(id: u32) {
     if let Ok(mut registry) = registry().lock() {
         registry.entries.remove(&id);
@@ -177,9 +191,7 @@ pub fn client_finish(id: u32, reply: &[u8]) -> Result<()> {
         id,
         Entry {
             expires: Instant::now() + TTL,
-            state: State::Transport(Box::new(Transport::new(
-                handshake.into_stateless_transport_mode()?,
-            ))),
+            state: State::established(*handshake)?,
         },
     );
     Ok(())
@@ -204,9 +216,7 @@ pub fn server_accept(private: &[u8], hello: &[u8]) -> Result<(u32, Vec<u8>)> {
     if len != HELLO_LEN || !handshake.is_handshake_finished() {
         return Err(CryptoError);
     }
-    let id = insert(State::Transport(Box::new(Transport::new(
-        handshake.into_stateless_transport_mode()?,
-    ))))?;
+    let id = insert(State::established(handshake)?)?;
     Ok((id, reply))
 }
 
@@ -263,13 +273,14 @@ struct Transport {
     sent: Window,
     received: Window,
 }
-impl Transport {
-    fn new(state: StatelessTransportState) -> Self {
-        Self {
-            state,
+impl State {
+    fn established(handshake: HandshakeState) -> Result<Self> {
+        let transport = Transport {
+            state: handshake.into_stateless_transport_mode()?,
             sent: Window::default(),
             received: Window::default(),
-        }
+        };
+        Ok(Self::Transport(Arc::new(Mutex::new(transport))))
     }
 }
 
@@ -288,30 +299,34 @@ pub fn seal(id: u32, seq: u32, message: &[u8]) -> Result<Vec<u8>> {
     if message.len() > MAX_MESSAGE {
         return Err(CryptoError);
     }
-    with_entry(id, |entry| {
-        let State::Transport(transport) = &mut entry.state else {
-            return Err(CryptoError);
-        };
+    with_transport(id, |transport| {
         // 在调用密码库前烧掉发送编号；即使中途失败也不能复用同一方向的 nonce。
         transport.sent.mark(seq)?;
         let count = chunk_count(message.len()) as u16;
-        let mut packet = Vec::with_capacity(packet_len(message.len()));
-        packet.extend_from_slice(&header(seq, 0, count, message.len()));
+        let mut packet = vec![0u8; packet_len(message.len())];
+        packet[..HEADER].copy_from_slice(&header(seq, 0, count, message.len()));
+        let mut offset = HEADER;
+
+        // 每条消息只分配一块临时明文，密文直接写入最终位置。末片须按实际长度交给 Snow。
+        let mut plain = Zeroizing::new(vec![0u8; HEADER + message.len().min(CHUNK)]);
         for index in 0..count {
             let start = index as usize * CHUNK;
             let end = (start + CHUNK).min(message.len());
-            let mut plain = Zeroizing::new(Vec::with_capacity(HEADER + end - start));
-            plain.extend_from_slice(&header(seq, index, count, message.len()));
-            plain.extend_from_slice(&message[start..end]);
-            let mut encrypted = vec![0u8; plain.len() + TAG];
-            let len = transport
-                .state
-                .write_message(nonce(seq, index), &plain, &mut encrypted)?;
-            if len != encrypted.len() {
+            let size = HEADER + end - start;
+            plain[..HEADER].copy_from_slice(&header(seq, index, count, message.len()));
+            plain[HEADER..size].copy_from_slice(&message[start..end]);
+            let len = size + TAG;
+            packet[offset..offset + 2].copy_from_slice(&(len as u16).to_be_bytes());
+            offset += 2;
+            let written = transport.state.write_message(
+                nonce(seq, index),
+                &plain[..size],
+                &mut packet[offset..offset + len],
+            )?;
+            if written != len {
                 return Err(CryptoError);
             }
-            packet.extend_from_slice(&(len as u16).to_be_bytes());
-            packet.extend_from_slice(&encrypted[..len]);
+            offset += len;
         }
         Ok(packet)
     })
@@ -331,12 +346,11 @@ pub fn open(id: u32, seq: u32, packet: &[u8]) -> Result<Vec<u8>> {
     {
         return Err(CryptoError);
     }
-    with_entry(id, |entry| {
-        let State::Transport(transport) = &mut entry.state else {
-            return Err(CryptoError);
-        };
+    with_transport(id, |transport| {
         transport.received.check(seq)?;
+        let state = &transport.state;
         let mut result = Zeroizing::new(Vec::with_capacity(total));
+        let mut plain = Zeroizing::new(vec![0u8; HEADER + total.min(CHUNK) + TAG]);
         let mut offset = HEADER;
         for index in 0..count {
             let prefix = packet.get(offset..offset + 2).ok_or(CryptoError)?;
@@ -348,10 +362,7 @@ pub fn open(id: u32, seq: u32, packet: &[u8]) -> Result<Vec<u8>> {
             if len != HEADER + expected + TAG {
                 return Err(CryptoError);
             }
-            let mut plain = Zeroizing::new(vec![0u8; len]);
-            let size = transport
-                .state
-                .read_message(nonce(seq, index), encrypted, &mut plain)?;
+            let size = state.read_message(nonce(seq, index), encrypted, &mut plain[..len])?;
             if size != HEADER + expected || plain[..HEADER] != header(seq, index, count, total) {
                 return Err(CryptoError);
             }
@@ -505,6 +516,60 @@ mod tests {
         assert!(nonce(0, max_count - 1) < nonce(1, 0));
         free(other_client);
         free(other_server);
+        free(client);
+        free(server);
+    }
+
+    #[test]
+    fn unrelated_sessions_progress_while_one_message_is_in_flight() {
+        use std::sync::mpsc;
+
+        let (client, server) = pair();
+        let (other, peer) = pair();
+        let (entered, started) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (done, completed) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                with_transport(client, |_| {
+                    entered.send(()).unwrap();
+                    resume.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            });
+            started.recv().unwrap();
+            scope.spawn(move || {
+                let wire = seal(other, 0, b"independent").unwrap();
+                assert_eq!(open(peer, 0, &wire).unwrap(), b"independent");
+                free(client);
+                done.send(()).unwrap();
+            });
+            let result = completed.recv_timeout(Duration::from_secs(5));
+            release.send(()).unwrap();
+            result.unwrap();
+        });
+        assert!(seal(client, 0, b"after free").is_err());
+        free(server);
+        free(other);
+        free(peer);
+    }
+
+    #[test]
+    fn concurrent_calls_consume_each_sequence_once() {
+        let (client, server) = pair();
+        let race = |work: &(dyn Fn() -> Result<Vec<u8>> + Sync)| {
+            std::thread::scope(|scope| {
+                let first = scope.spawn(work);
+                let second = work();
+                let first = first.join().unwrap();
+                assert_ne!(first.is_ok(), second.is_ok());
+                first.or(second).unwrap()
+            })
+        };
+        let payload = vec![0x35; CHUNK * 2 + 1];
+        let packet = race(&|| seal(client, 0, &payload));
+        assert_eq!(race(&|| open(server, 0, &packet)), payload);
         free(client);
         free(server);
     }
